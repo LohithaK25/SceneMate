@@ -1,115 +1,267 @@
 import { z } from "zod";
 
-export const searchCatalogInputSchema = z.object({
-  query: z.string().trim().max(100).optional().default(""),
-  genre: z.string().trim().min(1).optional(),
-  limit: z.number().int().min(1).max(20).optional().default(10),
-});
+export const ageRatings = ["G", "PG", "PG-13", "R"] as const;
+export const genres = [
+  "Adventure",
+  "Comedy",
+  "Drama",
+  "Family",
+  "Fantasy",
+  "Mystery",
+  "Romance",
+  "Science Fiction",
+  "Western",
+] as const;
 
-export type SearchCatalogInput = z.input<typeof searchCatalogInputSchema>;
+export const ageRatingSchema = z.enum(ageRatings);
+export const genreSchema = z.enum(genres);
+export const ageRatingRank: Record<(typeof ageRatings)[number], number> = {
+  G: 0,
+  PG: 1,
+  "PG-13": 2,
+  R: 3,
+};
 
 export interface CatalogTitle {
   id: string;
   title: string;
-  genre: string;
-  year: number;
-  description: string;
+  synopsis: string;
+  genres: readonly (typeof genres)[number][];
+  durationMinutes: number;
+  ageRating: (typeof ageRatings)[number];
+  captionsAvailable: boolean;
+  audioDescriptionAvailable: boolean;
 }
 
 export const catalogTitleSchema = z.object({
   id: z.string(),
   title: z.string(),
-  genre: z.string(),
-  year: z.number().int(),
+  synopsis: z.string(),
+  genres: z.array(genreSchema),
+  durationMinutes: z.number().int().positive(),
+  ageRating: ageRatingSchema,
+  captionsAvailable: z.boolean(),
+  audioDescriptionAvailable: z.boolean(),
+  genre: genreSchema,
   description: z.string(),
 });
 
+export const searchCatalogInputSchema = z
+  .object({
+    query: z.string().trim().max(100).optional().default(""),
+    genre: genreSchema.optional(),
+    maxDurationMinutes: z.number().int().min(1).max(600).optional(),
+    maxAgeRating: ageRatingSchema.optional(),
+    captionsAvailable: z.boolean().optional(),
+    audioDescriptionAvailable: z.boolean().optional(),
+    limit: z.number().int().min(1).max(20).optional().default(10),
+  })
+  .strict();
+
+export type SearchCatalogInput = z.input<typeof searchCatalogInputSchema>;
+export type ParsedSearchCatalogInput = z.output<typeof searchCatalogInputSchema>;
+
 export const searchCatalogOutputSchema = z.object({
   results: z.array(catalogTitleSchema),
+});
+
+export const householdPreferencesSchema = z
+  .object({
+    maxAgeRating: ageRatingSchema,
+    captionsRequired: z.boolean(),
+    audioDescriptionRequired: z.boolean(),
+  })
+  .strict();
+
+export type HouseholdPreferences = z.infer<typeof householdPreferencesSchema>;
+
+export const defaultHouseholdPreferences: HouseholdPreferences = {
+  maxAgeRating: "PG",
+  captionsRequired: true,
+  audioDescriptionRequired: false,
+};
+
+export const updatePreferencesInputSchema = z
+  .object({
+    maxAgeRating: ageRatingSchema.optional(),
+    captionsRequired: z.boolean().optional(),
+    audioDescriptionRequired: z.boolean().optional(),
+  })
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, {
+    message: "At least one preference must be provided.",
+  });
+
+export const getPreferencesOutputSchema = z.object({
+  preferences: householdPreferencesSchema,
+});
+
+export const updatePreferencesOutputSchema = z.object({
+  preferences: householdPreferencesSchema,
+  message: z.string(),
+});
+
+export const createWatchlistInputSchema = z
+  .object({
+    titleIds: z.array(z.string().min(1)).min(1).max(20),
+  })
+  .strict();
+
+export const watchlistOutputSchema = z.object({
+  watchlist: z.array(catalogTitleSchema),
+});
+
+export const createWatchlistOutputSchema = z.object({
+  addedIds: z.array(z.string()),
+  watchlist: z.array(catalogTitleSchema),
+  message: z.string(),
 });
 
 export const catalogTitles: readonly CatalogTitle[] = [
   {
     id: "aurora-station",
     title: "Aurora Station",
-    genre: "Science Fiction",
-    year: 2024,
-    description: "A night-shift engineer discovers a signal beneath an abandoned polar research station.",
+    synopsis: "A night-shift engineer discovers a signal beneath an abandoned polar research station.",
+    genres: ["Science Fiction", "Mystery"],
+    durationMinutes: 92,
+    ageRating: "PG",
+    captionsAvailable: true,
+    audioDescriptionAvailable: true,
   },
   {
     id: "the-last-lantern",
     title: "The Last Lantern",
-    genre: "Fantasy",
-    year: 2022,
-    description: "A young mapmaker follows a living constellation to relight a forgotten coastline.",
+    synopsis: "A young mapmaker follows a living constellation of stars to relight a forgotten coastline.",
+    genres: ["Fantasy", "Adventure"],
+    durationMinutes: 88,
+    ageRating: "PG",
+    captionsAvailable: true,
+    audioDescriptionAvailable: false,
   },
   {
     id: "small-town-orbit",
     title: "Small Town Orbit",
-    genre: "Comedy",
-    year: 2023,
-    description: "Neighbors turn a defunct planetarium into the unlikely heart of their community.",
+    synopsis: "Neighbors turn a defunct planetarium into the unlikely heart of their community.",
+    genres: ["Comedy", "Family"],
+    durationMinutes: 44,
+    ageRating: "G",
+    captionsAvailable: true,
+    audioDescriptionAvailable: true,
   },
   {
     id: "glass-harbor",
     title: "Glass Harbor",
-    genre: "Mystery",
-    year: 2021,
-    description: "A restoration artist finds a coded message hidden in the windows of a seaside hotel.",
+    synopsis: "A restoration artist finds a coded message hidden in the windows of a seaside hotel.",
+    genres: ["Mystery", "Drama"],
+    durationMinutes: 96,
+    ageRating: "PG-13",
+    captionsAvailable: true,
+    audioDescriptionAvailable: true,
   },
   {
     id: "wildwood-radio",
     title: "Wildwood Radio",
-    genre: "Adventure",
-    year: 2025,
-    description: "Two siblings hike into a vast forest to trace a broadcast that predicts the weather.",
+    synopsis: "Two siblings hike into a vast forest to trace a broadcast that predicts the weather.",
+    genres: ["Adventure", "Family"],
+    durationMinutes: 47,
+    ageRating: "PG",
+    captionsAvailable: true,
+    audioDescriptionAvailable: true,
   },
   {
     id: "borrowed-summer",
     title: "Borrowed Summer",
-    genre: "Romance",
-    year: 2020,
-    description: "A visiting chef and a ferry captain make a pact to save their island's summer festival.",
+    synopsis: "A visiting chef and a ferry captain make a pact to save their island's summer festival.",
+    genres: ["Romance", "Comedy"],
+    durationMinutes: 101,
+    ageRating: "PG-13",
+    captionsAvailable: false,
+    audioDescriptionAvailable: false,
   },
   {
     id: "blue-hour-club",
     title: "Blue Hour Club",
-    genre: "Drama",
-    year: 2024,
-    description: "A late-night jazz club brings together strangers rebuilding their lives in the city.",
+    synopsis: "A late-night jazz club brings together strangers rebuilding their lives in the city.",
+    genres: ["Drama", "Romance"],
+    durationMinutes: 105,
+    ageRating: "PG-13",
+    captionsAvailable: true,
+    audioDescriptionAvailable: false,
   },
   {
     id: "moonlit-meadow",
     title: "Moonlit Meadow",
-    genre: "Family",
-    year: 2023,
-    description: "A curious fox helps a young inventor restore a moon-powered village garden.",
+    synopsis: "A curious fox helps a young inventor restore a moon-powered village garden.",
+    genres: ["Family", "Fantasy"],
+    durationMinutes: 42,
+    ageRating: "G",
+    captionsAvailable: true,
+    audioDescriptionAvailable: true,
   },
   {
     id: "copper-sky",
     title: "Copper Sky",
-    genre: "Western",
-    year: 2022,
-    description: "A traveling mechanic crosses the high desert to deliver a machine that could unite two towns.",
+    synopsis: "A traveling mechanic crosses the high desert to deliver a machine that could unite two towns.",
+    genres: ["Western", "Adventure"],
+    durationMinutes: 93,
+    ageRating: "PG",
+    captionsAvailable: false,
+    audioDescriptionAvailable: true,
+  },
+  {
+    id: "paper-comet",
+    title: "Paper Comet",
+    synopsis: "A pair of young stargazers build a paper observatory to help their neighborhood find the stars.",
+    genres: ["Family", "Science Fiction"],
+    durationMinutes: 45,
+    ageRating: "G",
+    captionsAvailable: true,
+    audioDescriptionAvailable: false,
   },
 ];
 
+export function toCatalogResult(title: CatalogTitle) {
+  return {
+    ...title,
+    genres: [...title.genres],
+    genre: title.genres[0]!,
+    description: title.synopsis,
+  };
+}
+
 export function searchCatalog(input: SearchCatalogInput): CatalogTitle[] {
-  const { query, genre, limit } = searchCatalogInputSchema.parse(input);
-  const normalizedQuery = query.toLowerCase();
-  const normalizedGenre = genre?.toLowerCase();
+  const filters = searchCatalogInputSchema.parse(input);
+  const normalizedQuery = filters.query.toLowerCase();
 
   return catalogTitles
-    .filter((item) => {
+    .filter((title) => {
       const matchesQuery =
         normalizedQuery.length === 0 ||
-        `${item.title} ${item.genre} ${item.year} ${item.description}`
+        `${title.title} ${title.synopsis} ${title.genres.join(" ")} ${title.durationMinutes} ${title.ageRating}`
           .toLowerCase()
           .includes(normalizedQuery);
-      const matchesGenre =
-        normalizedGenre === undefined || item.genre.toLowerCase() === normalizedGenre;
+      const matchesGenre = filters.genre === undefined || title.genres.includes(filters.genre);
+      const matchesDuration =
+        filters.maxDurationMinutes === undefined ||
+        title.durationMinutes <= filters.maxDurationMinutes;
+      const matchesAge =
+        filters.maxAgeRating === undefined ||
+        ageRatingRank[title.ageRating] <= ageRatingRank[filters.maxAgeRating];
+      const matchesCaptions =
+        filters.captionsAvailable === undefined ||
+        title.captionsAvailable === filters.captionsAvailable;
+      const matchesAudioDescription =
+        filters.audioDescriptionAvailable === undefined ||
+        title.audioDescriptionAvailable === filters.audioDescriptionAvailable;
 
-      return matchesQuery && matchesGenre;
+      return (
+        matchesQuery &&
+        matchesGenre &&
+        matchesDuration &&
+        matchesAge &&
+        matchesCaptions &&
+        matchesAudioDescription
+      );
     })
-    .slice(0, limit);
+    .slice(0, filters.limit);
 }

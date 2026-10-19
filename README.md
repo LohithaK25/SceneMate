@@ -20,7 +20,9 @@ npm run dev
 
 Open <http://127.0.0.1:5173>. The Vite development server proxies `/mcp` and `/health` to the MCP server at `http://127.0.0.1:3001`; no cross-origin browser requests or permissive CORS headers are needed. The server listens only on loopback.
 
-The app initializes an MCP session on page load, lists the registered tools, and calls `search_catalog` over Streamable HTTP when you submit a search. Expand **View actual MCP tool response** to inspect the protocol tool result, including `structuredContent`.
+The app initializes an MCP session on page load, lists the registered tools, and calls `search_catalog`, `get_household_preferences`, `get_watchlist`, `create_watchlist`, and `update_preferences` over Streamable HTTP. Search results can be selected for the watchlist; preference edits and watchlist additions each have a review step and an explicit confirmation before the MCP mutation call. The MCP activity panel shows the actual tool arguments, status, readable response, and structured output.
+
+Household preferences and watchlist IDs are saved atomically in `apps/server/data/household.json`. Reads do not create or rewrite that file. Set `SCENEMATE_DATA_FILE` to choose another local file path. Invalid or unreadable saved state is reported as an MCP tool error; it is never silently replaced with defaults.
 
 For diagnostics, open <http://127.0.0.1:5173/health> while the development server is running, or request <http://127.0.0.1:3001/health> directly.
 
@@ -32,7 +34,7 @@ npm run typecheck
 npm test
 ```
 
-The integration test starts the MCP HTTP server, connects with the official SDK client, lists tools, and searches the catalog through an actual MCP `tools/call`.
+Tests cover deterministic catalog filtering, state validation and persistence across store/server restarts, plus MCP initialization, tool discovery, and actual tool calls over Streamable HTTP. The browser workflow is also manually verified against the local app.
 
 ## Workspace
 
