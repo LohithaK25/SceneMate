@@ -16,7 +16,9 @@
     "dev:web": "npm run build --workspace @scene-mate/shared && npm run dev --workspace @scene-mate/web",
     "build": "npm run build --workspace @scene-mate/shared && npm run build --workspace @scene-mate/server && npm run build --workspace @scene-mate/web",
     "typecheck": "npm run build --workspace @scene-mate/shared && npm run typecheck --workspace @scene-mate/server && npm run typecheck --workspace @scene-mate/web",
-    "test": "npm run build --workspace @scene-mate/shared && npm run test --workspace @scene-mate/server"
+    "test": "npm run build --workspace @scene-mate/shared && npm run test --workspace @scene-mate/server",
+    "test:e2e": "npm run build --workspace @scene-mate/shared && playwright test",
+    "verify:aws": "npm run verify:aws --workspace @scene-mate/server"
   },
   "devDependencies": {
     "concurrently": "10.0.6"

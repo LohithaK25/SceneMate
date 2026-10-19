@@ -9,11 +9,13 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { CallToolResultSchema, LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import {
   createWatchlistOutputSchema,
+  defaultHouseholdPreferences,
   getPreferencesOutputSchema,
   searchCatalogOutputSchema,
   updatePreferencesOutputSchema,
   watchlistOutputSchema,
 } from "@scene-mate/shared";
+import { recommendViewingOutputSchema } from "@scene-mate/shared/harmony";
 import { createHttpServer } from "../src/app.js";
 import { HouseholdStore } from "../src/household.js";
 
@@ -55,6 +57,7 @@ test("MCP initializes, discovers tools, searches, mutates, and returns structure
         "create_watchlist",
         "get_household_preferences",
         "get_watchlist",
+        "recommend_viewing",
         "search_catalog",
         "update_preferences",
       ],
@@ -77,6 +80,44 @@ test("MCP initializes, discovers tools, searches, mutates, and returns structure
     assert.deepEqual(searchOutput.results.map((title) => title.id), ["paper-comet"]);
     assert.match(search.content[0]?.type === "text" ? search.content[0].text : "", /Found 1 title/);
 
+    const harmony = await client.callTool(
+      {
+        name: "recommend_viewing",
+        arguments: {
+          availableMinutes: 45,
+          query: "lighthearted",
+          captionsRequired: true,
+          preferredGenres: ["Family", "Comedy"],
+        },
+      },
+      CallToolResultSchema,
+    );
+    const harmonyResult = recommendViewingOutputSchema.parse(harmony.structuredContent);
+    assert.equal(harmony.isError, undefined);
+    assert.ok(harmonyResult.recommendations.length > 0);
+    assert.equal(harmonyResult.appliedConstraints.theme, "lighthearted");
+    assert.equal(
+      harmonyResult.recommendations[0]?.score,
+      harmonyResult.recommendations[0]?.breakdown.total,
+    );
+    assert.match(
+      harmony.content[0]?.type === "text" ? harmony.content[0].text : "",
+      new RegExp(`${harmonyResult.recommendations[0]?.score}/100`),
+    );
+
+    const noHarmonyMatches = await client.callTool(
+      {
+        name: "recommend_viewing",
+        arguments: { availableMinutes: 20, captionsRequired: true },
+      },
+      CallToolResultSchema,
+    );
+    const noHarmonyResult = recommendViewingOutputSchema.parse(
+      noHarmonyMatches.structuredContent,
+    );
+    assert.equal(noHarmonyResult.recommendations.length, 0);
+    assert.match(noHarmonyResult.explanation, /No title meets every hard requirement/);
+
     const empty = await client.callTool(
       { name: "search_catalog", arguments: { query: "unicorns" } },
       CallToolResultSchema,
@@ -88,11 +129,10 @@ test("MCP initializes, discovers tools, searches, mutates, and returns structure
       { name: "get_household_preferences", arguments: {} },
       CallToolResultSchema,
     );
-    assert.deepEqual(getPreferencesOutputSchema.parse(preferences.structuredContent).preferences, {
-      maxAgeRating: "PG",
-      captionsRequired: true,
-      audioDescriptionRequired: false,
-    });
+    assert.deepEqual(
+      getPreferencesOutputSchema.parse(preferences.structuredContent).preferences,
+      defaultHouseholdPreferences,
+    );
 
     const update = await client.callTool(
       {
@@ -133,6 +173,19 @@ test("MCP initializes, discovers tools, searches, mutates, and returns structure
     );
     assert.equal(invalidSearch.isError, true);
     assert.match(invalidSearch.content[0]?.type === "text" ? invalidSearch.content[0].text : "", /Invalid option/);
+
+    const invalidHarmony = await client.callTool(
+      {
+        name: "recommend_viewing",
+        arguments: { availableMinutes: 40, targetMinutes: 41 },
+      },
+      CallToolResultSchema,
+    );
+    assert.equal(invalidHarmony.isError, true);
+    assert.match(
+      invalidHarmony.content[0]?.type === "text" ? invalidHarmony.content[0].text : "",
+      /Target duration must not exceed/,
+    );
 
     const list = await client.callTool(
       { name: "get_watchlist", arguments: {} },
@@ -186,11 +239,14 @@ test("health reports protocol version and state survives a server restart", asyn
       { name: "get_household_preferences", arguments: {} },
       CallToolResultSchema,
     );
-    assert.deepEqual(getPreferencesOutputSchema.parse(persistedPreferences.structuredContent).preferences, {
-      maxAgeRating: "G",
-      captionsRequired: false,
-      audioDescriptionRequired: false,
-    });
+    assert.deepEqual(
+      getPreferencesOutputSchema.parse(persistedPreferences.structuredContent).preferences,
+      {
+        ...defaultHouseholdPreferences,
+        maxAgeRating: "G",
+        captionsRequired: false,
+      },
+    );
     const persistedWatchlist = await client.callTool(
       { name: "get_watchlist", arguments: {} },
       CallToolResultSchema,

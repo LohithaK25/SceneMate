@@ -2,3 +2,5 @@ node_modules/
 **/dist/
 coverage/
 apps/server/data/household.json
+playwright-report/
+test-results/

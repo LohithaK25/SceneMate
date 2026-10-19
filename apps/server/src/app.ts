@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { resolve } from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
-import { HouseholdStore } from "./household.js";
+import { createHouseholdStore } from "./storage.js";
+import type { HouseholdStateStore } from "./household.js";
 import { createMcpServer } from "./mcp.js";
 
 interface McpSession {
@@ -20,9 +20,7 @@ function sendJson(
   response.end(JSON.stringify(payload));
 }
 
-export function createHttpServer(household = new HouseholdStore(
-  resolve(process.env.SCENEMATE_DATA_FILE ?? "apps/server/data/household.json"),
-)): Server {
+export function createHttpServer(household: HouseholdStateStore = createHouseholdStore()): Server {
   const sessions = new Map<string, McpSession>();
 
   return createServer(async (request: IncomingMessage, response: ServerResponse) => {

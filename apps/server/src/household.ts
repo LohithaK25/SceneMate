@@ -42,37 +42,35 @@ const householdStateSchema = z
 
 export type HouseholdState = z.infer<typeof householdStateSchema>;
 
-export class HouseholdStore {
+export interface HouseholdStateStore {
+  getState(): Promise<HouseholdState>;
+  getPreferences(): Promise<HouseholdPreferences>;
+  getWatchlistIds(): Promise<string[]>;
+  updatePreferences(changes: unknown): Promise<HouseholdState>;
+  createWatchlist(titleIds: unknown): Promise<{ addedIds: string[]; state: HouseholdState }>;
+  close(): void;
+}
+
+export abstract class PersistentHouseholdStore implements HouseholdStateStore {
   private mutationQueue: Promise<void> = Promise.resolve();
 
-  constructor(private readonly filePath: string) {}
+  protected abstract readRawState(): Promise<unknown | null>;
+  protected abstract persistState(state: HouseholdState): Promise<void>;
+
+  close(): void {}
 
   async getState(): Promise<HouseholdState> {
-    try {
-      const serialized = await readFile(this.filePath, "utf8");
-      let decoded: unknown;
-      try {
-        decoded = JSON.parse(serialized);
-      } catch (error) {
-        throw new Error(`Household state file contains invalid JSON: ${this.filePath}`, {
-          cause: error,
-        });
-      }
-      const parsed = householdStateSchema.safeParse(decoded);
-      if (!parsed.success) {
-        throw new Error(
-          `Household state file is invalid: ${parsed.error.issues
-            .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
-            .join("; ")}`,
-        );
-      }
-      return parsed.data;
-    } catch (error) {
-      if (isNodeError(error) && error.code === "ENOENT") {
-        return createDefaultState();
-      }
-      throw error;
+    const raw = await this.readRawState();
+    if (raw === null) return createDefaultState();
+    const parsed = householdStateSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error(
+        `Household state is invalid: ${parsed.error.issues
+          .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+          .join("; ")}`,
+      );
     }
+    return parsed.data;
   }
 
   async getPreferences(): Promise<HouseholdPreferences> {
@@ -120,7 +118,7 @@ export class HouseholdStore {
     const operation = this.mutationQueue.then(async () => {
       const currentState = await this.getState();
       const result = householdStateSchema.parse(change(currentState));
-      await this.writeState(result);
+      await this.persistState(result);
       return result;
     });
     this.mutationQueue = operation.then(
@@ -130,7 +128,30 @@ export class HouseholdStore {
     return operation;
   }
 
-  private async writeState(state: HouseholdState): Promise<void> {
+}
+
+export class HouseholdStore extends PersistentHouseholdStore {
+  constructor(private readonly filePath: string) {
+    super();
+  }
+
+  protected async readRawState(): Promise<unknown | null> {
+    try {
+      const serialized = await readFile(this.filePath, "utf8");
+      try {
+        return JSON.parse(serialized) as unknown;
+      } catch (error) {
+        throw new Error(`Household state file contains invalid JSON: ${this.filePath}`, {
+          cause: error,
+        });
+      }
+    } catch (error) {
+      if (isNodeError(error) && error.code === "ENOENT") return null;
+      throw error;
+    }
+  }
+
+  protected async persistState(state: HouseholdState): Promise<void> {
     await mkdir(dirname(this.filePath), { recursive: true });
     const temporaryPath = `${this.filePath}.${randomUUID()}.tmp`;
     try {

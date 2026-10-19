@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { defaultHouseholdPreferences } from "@scene-mate/shared";
 import { HouseholdStore } from "../src/household.js";
 
 async function withStore(
@@ -24,6 +25,8 @@ test("ordinary preference and watchlist reads do not create or rewrite saved sta
       maxAgeRating: "PG",
       captionsRequired: true,
       audioDescriptionRequired: false,
+      preferredGenres: ["Family"],
+      participantProfiles: defaultHouseholdPreferences.participantProfiles,
     });
     assert.deepEqual(initial.watchlistIds, []);
     await assert.rejects(readFile(filePath), { code: "ENOENT" });
@@ -42,6 +45,13 @@ test("preference changes and watchlist additions survive new store instances", a
     await firstProcessStore.updatePreferences({
       maxAgeRating: "G",
       audioDescriptionRequired: true,
+      participantProfiles: [
+        {
+          ...defaultHouseholdPreferences.participantProfiles[0]!,
+          preferredGenres: ["Comedy"],
+          source: "user",
+        },
+      ],
     });
     const { addedIds } = await firstProcessStore.createWatchlist({
       titleIds: ["moonlit-meadow", "small-town-orbit"],
@@ -53,6 +63,14 @@ test("preference changes and watchlist additions survive new store instances", a
       maxAgeRating: "G",
       captionsRequired: true,
       audioDescriptionRequired: true,
+      preferredGenres: ["Family"],
+      participantProfiles: [
+        {
+          ...defaultHouseholdPreferences.participantProfiles[0]!,
+          preferredGenres: ["Comedy"],
+          source: "user",
+        },
+      ],
     });
     assert.deepEqual(await restartedStore.getWatchlistIds(), [
       "moonlit-meadow",
@@ -92,10 +110,19 @@ test("invalid preference updates are rejected without changing saved preferences
   await withStore(async (store) => {
     await assert.rejects(store.updatePreferences({ maxAgeRating: "TV-MA" }), /Invalid option/);
     await assert.rejects(store.updatePreferences({}), /At least one preference/);
+    const profile = defaultHouseholdPreferences.participantProfiles[0]!;
+    await assert.rejects(
+      store.updatePreferences({
+        participantProfiles: [profile, { ...profile, name: "Duplicate ID" }],
+      }),
+      /Participant profile IDs must be unique/,
+    );
     assert.deepEqual(await store.getPreferences(), {
       maxAgeRating: "PG",
       captionsRequired: true,
       audioDescriptionRequired: false,
+      preferredGenres: ["Family"],
+      participantProfiles: defaultHouseholdPreferences.participantProfiles,
     });
   });
 });
@@ -125,6 +152,8 @@ test("concurrent mutations serialize and preserve every update", async () => {
       maxAgeRating: "G",
       captionsRequired: true,
       audioDescriptionRequired: false,
+      preferredGenres: ["Family"],
+      participantProfiles: defaultHouseholdPreferences.participantProfiles,
     });
     assert.deepEqual(await store.getWatchlistIds(), [
       "moonlit-meadow",

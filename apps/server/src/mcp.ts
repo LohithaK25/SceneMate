@@ -12,9 +12,14 @@ import {
   updatePreferencesOutputSchema,
   watchlistOutputSchema,
 } from "@scene-mate/shared";
-import { HouseholdStore } from "./household.js";
+import type { HouseholdStateStore } from "./household.js";
+import {
+  recommendViewing,
+  recommendViewingInputSchema,
+  recommendViewingOutputSchema,
+} from "@scene-mate/shared/harmony";
 
-export function createMcpServer(household: HouseholdStore): McpServer {
+export function createMcpServer(household: HouseholdStateStore): McpServer {
   const server = new McpServer({
     name: "scene-mate",
     version: "0.1.0",
@@ -37,7 +42,7 @@ export function createMcpServer(household: HouseholdStore): McpServer {
           : results
               .map(
                 (title) =>
-                  `${title.title} (${title.durationMinutes} min, ${title.ageRating}) — ${title.genres.join(", ")}. Captions ${title.captionsAvailable ? "available" : "unavailable"}; audio description ${title.audioDescriptionAvailable ? "available" : "unavailable"}. ${title.synopsis}`,
+                  `${title.title} (${title.durationMinutes} min, ${title.ageRating ?? "age suitability not verified"}) — ${title.genres.join(", ")}. Captions ${availabilityText(title.captionsAvailable)}; audio description ${availabilityText(title.audioDescriptionAvailable)}. ${title.synopsis}`,
               )
               .join("\n");
 
@@ -54,10 +59,52 @@ export function createMcpServer(household: HouseholdStore): McpServer {
   );
 
   server.registerTool(
+    "recommend_viewing",
+    {
+      title: "Recommend a harmonious shared watch",
+      description:
+        "Rank catalog titles for a shared viewing request. Duration, verified age suitability, and explicitly required accessibility are hard constraints. Themes are soft relevance signals. A transparent consensus score balances average and weakest participant genre fit, participant coverage, shared household preferences, theme relevance, and optional target-duration fit. Scores describe catalog metadata only; they do not predict enjoyment.",
+      inputSchema: recommendViewingInputSchema,
+      outputSchema: recommendViewingOutputSchema,
+    },
+    async (input) => {
+      const preferences = await household.getPreferences();
+      const result = recommendViewing(input, preferences);
+      const rankedText =
+        result.recommendations.length === 0
+          ? "No eligible titles.\n"
+          : `${result.recommendations
+              .map(
+                (candidate, index) =>
+                  `${index + 1}. ${candidate.title.title} — ${candidate.score}/100\n   ${candidate.reasons.join("; ")}\n   Profile fit: ${candidate.participantFits.map((fit) => `${fit.name} ${fit.fit}%`).join(", ") || "no participant profiles supplied"}${candidate.alternativeFor.length ? `\n   Alternative genre may suit: ${candidate.alternativeFor.join(", ")}` : ""}${candidate.tradeoffs.length ? `\n   Trade-offs: ${candidate.tradeoffs.join("; ")}` : ""}`,
+              )
+              .join("\n")}\n`;
+      const excludedText =
+        result.exclusions.length === 0
+          ? "No titles excluded by hard constraints."
+          : `Excluded by hard constraints:\n${result.exclusions
+              .map(
+                (excluded) =>
+                  `- ${excluded.title.title}: ${excluded.reasons.join("; ")}`,
+              )
+              .join("\n")}`;
+      return {
+        content: [
+          {
+            type: "text",
+            text: `${result.explanation}\n\n${result.formula}\n\n${rankedText}\n${excludedText}`,
+          },
+        ],
+        structuredContent: result,
+      };
+    },
+  );
+
+  server.registerTool(
     "get_household_preferences",
     {
       title: "Get household preferences",
-      description: "Read saved age-suitability and accessibility preferences.",
+      description: "Read saved household age/accessibility settings, shared genre preferences, and explicitly supplied participant genre profiles.",
       inputSchema: {},
       outputSchema: getPreferencesOutputSchema,
     },
@@ -123,7 +170,7 @@ export function createMcpServer(household: HouseholdStore): McpServer {
     "update_preferences",
     {
       title: "Update household preferences",
-      description: "Save the household's age-suitability and accessibility preferences.",
+      description: "Save household age/accessibility settings, shared genres, or up to six explicit participant genre profiles. Validate every preference before saving.",
       inputSchema: updatePreferencesInputSchema,
       outputSchema: updatePreferencesOutputSchema,
     },
@@ -138,4 +185,9 @@ export function createMcpServer(household: HouseholdStore): McpServer {
   );
 
   return server;
+}
+
+function availabilityText(value: boolean | null): string {
+  if (value === null) return "not verified";
+  return value ? "verified available" : "verified unavailable";
 }

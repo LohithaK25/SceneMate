@@ -6,11 +6,13 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.scripts.json",
     "test": "tsx --test test/*.test.ts",
+    "verify:aws": "tsx scripts/verify-s3.ts",
     "start": "node dist/index.js"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1152.0",
     "@modelcontextprotocol/sdk": "1.32.1",
     "@scene-mate/shared": "0.1.0",
     "zod": "4.6.7"

@@ -28,9 +28,9 @@ export interface CatalogTitle {
   synopsis: string;
   genres: readonly (typeof genres)[number][];
   durationMinutes: number;
-  ageRating: (typeof ageRatings)[number];
-  captionsAvailable: boolean;
-  audioDescriptionAvailable: boolean;
+  ageRating: (typeof ageRatings)[number] | null;
+  captionsAvailable: boolean | null;
+  audioDescriptionAvailable: boolean | null;
 }
 
 export const catalogTitleSchema = z.object({
@@ -39,9 +39,9 @@ export const catalogTitleSchema = z.object({
   synopsis: z.string(),
   genres: z.array(genreSchema),
   durationMinutes: z.number().int().positive(),
-  ageRating: ageRatingSchema,
-  captionsAvailable: z.boolean(),
-  audioDescriptionAvailable: z.boolean(),
+  ageRating: ageRatingSchema.nullable(),
+  captionsAvailable: z.boolean().nullable(),
+  audioDescriptionAvailable: z.boolean().nullable(),
   genre: genreSchema,
   description: z.string(),
 });
@@ -65,11 +65,47 @@ export const searchCatalogOutputSchema = z.object({
   results: z.array(catalogTitleSchema),
 });
 
+export const participantProfileSchema = z
+  .object({
+    id: z.string().regex(/^[a-z0-9-]{1,40}$/),
+    name: z.string().trim().min(1).max(40),
+    preferredGenres: z
+      .array(genreSchema)
+      .min(1)
+      .max(genres.length)
+      .refine((value) => new Set(value).size === value.length, {
+        message: "Participant genres must not contain duplicates.",
+      }),
+    source: z.enum(["demo", "user"]),
+  })
+  .strict();
+
+export type ParticipantProfile = z.infer<typeof participantProfileSchema>;
+
+const participantProfilesSchema = z
+  .array(participantProfileSchema)
+  .max(6)
+  .superRefine((profiles, context) => {
+    const ids = new Set<string>();
+    for (const [index, profile] of profiles.entries()) {
+      if (ids.has(profile.id)) {
+        context.addIssue({
+          code: "custom",
+          path: [index, "id"],
+          message: "Participant profile IDs must be unique.",
+        });
+      }
+      ids.add(profile.id);
+    }
+  });
+
 export const householdPreferencesSchema = z
   .object({
     maxAgeRating: ageRatingSchema,
     captionsRequired: z.boolean(),
     audioDescriptionRequired: z.boolean(),
+    preferredGenres: z.array(genreSchema).default([]),
+    participantProfiles: participantProfilesSchema.default([]),
   })
   .strict();
 
@@ -79,6 +115,21 @@ export const defaultHouseholdPreferences: HouseholdPreferences = {
   maxAgeRating: "PG",
   captionsRequired: true,
   audioDescriptionRequired: false,
+  preferredGenres: ["Family"],
+  participantProfiles: [
+    {
+      id: "demo-viewer-a",
+      name: "Demo viewer A",
+      preferredGenres: ["Family", "Comedy"],
+      source: "demo",
+    },
+    {
+      id: "demo-viewer-b",
+      name: "Demo viewer B",
+      preferredGenres: ["Science Fiction", "Mystery"],
+      source: "demo",
+    },
+  ],
 };
 
 export const updatePreferencesInputSchema = z
@@ -86,6 +137,14 @@ export const updatePreferencesInputSchema = z
     maxAgeRating: ageRatingSchema.optional(),
     captionsRequired: z.boolean().optional(),
     audioDescriptionRequired: z.boolean().optional(),
+    participantProfiles: participantProfilesSchema.optional(),
+    preferredGenres: z
+      .array(genreSchema)
+      .max(genres.length)
+      .refine((value) => new Set(value).size === value.length, {
+        message: "Preferred genres must not contain duplicates.",
+      })
+      .optional(),
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, {
@@ -141,7 +200,7 @@ export const catalogTitles: readonly CatalogTitle[] = [
   {
     id: "small-town-orbit",
     title: "Small Town Orbit",
-    synopsis: "Neighbors turn a defunct planetarium into the unlikely heart of their community.",
+    synopsis: "A lighthearted comedy where neighbors turn a defunct planetarium into the unlikely heart of their community.",
     genres: ["Comedy", "Family"],
     durationMinutes: 44,
     ageRating: "G",
@@ -237,7 +296,7 @@ export function searchCatalog(input: SearchCatalogInput): CatalogTitle[] {
     .filter((title) => {
       const matchesQuery =
         normalizedQuery.length === 0 ||
-        `${title.title} ${title.synopsis} ${title.genres.join(" ")} ${title.durationMinutes} ${title.ageRating}`
+        `${title.title} ${title.synopsis} ${title.genres.join(" ")} ${title.durationMinutes} ${title.ageRating ?? "age unverified"}`
           .toLowerCase()
           .includes(normalizedQuery);
       const matchesGenre = filters.genre === undefined || title.genres.includes(filters.genre);
@@ -246,7 +305,8 @@ export function searchCatalog(input: SearchCatalogInput): CatalogTitle[] {
         title.durationMinutes <= filters.maxDurationMinutes;
       const matchesAge =
         filters.maxAgeRating === undefined ||
-        ageRatingRank[title.ageRating] <= ageRatingRank[filters.maxAgeRating];
+        (title.ageRating !== null &&
+          ageRatingRank[title.ageRating] <= ageRatingRank[filters.maxAgeRating]);
       const matchesCaptions =
         filters.captionsAvailable === undefined ||
         title.captionsAvailable === filters.captionsAvailable;

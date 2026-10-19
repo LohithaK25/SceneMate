@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/catalog.d.ts",
       "import": "./dist/catalog.js"
+    },
+    "./harmony": {
+      "types": "./dist/harmony.d.ts",
+      "import": "./dist/harmony.js"
     }
   },
   "scripts": {
