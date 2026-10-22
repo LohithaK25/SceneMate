@@ -166,12 +166,24 @@ export const createWatchlistInputSchema = z
   })
   .strict();
 
+export const removeWatchlistInputSchema = z
+  .object({
+    titleIds: z.array(z.string().min(1)).min(1).max(20),
+  })
+  .strict();
+
 export const watchlistOutputSchema = z.object({
   watchlist: z.array(catalogTitleSchema),
 });
 
 export const createWatchlistOutputSchema = z.object({
   addedIds: z.array(z.string()),
+  watchlist: z.array(catalogTitleSchema),
+  message: z.string(),
+});
+
+export const removeWatchlistOutputSchema = z.object({
+  removedIds: z.array(z.string()),
   watchlist: z.array(catalogTitleSchema),
   message: z.string(),
 });

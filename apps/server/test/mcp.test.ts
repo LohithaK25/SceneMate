@@ -11,6 +11,7 @@ import {
   createWatchlistOutputSchema,
   defaultHouseholdPreferences,
   getPreferencesOutputSchema,
+  removeWatchlistOutputSchema,
   searchCatalogOutputSchema,
   updatePreferencesOutputSchema,
   watchlistOutputSchema,
@@ -58,9 +59,19 @@ test("MCP initializes, discovers tools, searches, mutates, and returns structure
         "get_household_preferences",
         "get_watchlist",
         "recommend_viewing",
+        "remove_from_watchlist",
         "search_catalog",
         "update_preferences",
       ],
+    );
+
+    const emptyWatchlist = await client.callTool(
+      { name: "get_watchlist", arguments: {} },
+      CallToolResultSchema,
+    );
+    assert.deepEqual(
+      watchlistOutputSchema.parse(emptyWatchlist.structuredContent).watchlist,
+      [],
     );
 
     const search = await client.callTool(
@@ -160,6 +171,37 @@ test("MCP initializes, discovers tools, searches, mutates, and returns structure
     );
     assert.deepEqual(createWatchlistOutputSchema.parse(duplicate.structuredContent).addedIds, []);
 
+    const removed = await client.callTool(
+      {
+        name: "remove_from_watchlist",
+        arguments: { titleIds: ["paper-comet", "paper-comet"] },
+      },
+      CallToolResultSchema,
+    );
+    const removedOutput = removeWatchlistOutputSchema.parse(removed.structuredContent);
+    assert.deepEqual(removedOutput.removedIds, ["paper-comet"]);
+    assert.deepEqual(removedOutput.watchlist.map((title) => title.id), ["moonlit-meadow"]);
+    assert.match(removedOutput.message, /Removed 1 title/);
+
+    const alreadyRemoved = await client.callTool(
+      { name: "remove_from_watchlist", arguments: { titleIds: ["paper-comet"] } },
+      CallToolResultSchema,
+    );
+    assert.deepEqual(
+      removeWatchlistOutputSchema.parse(alreadyRemoved.structuredContent).removedIds,
+      [],
+    );
+
+    const unknownRemoval = await client.callTool(
+      { name: "remove_from_watchlist", arguments: { titleIds: ["unknown-title"] } },
+      CallToolResultSchema,
+    );
+    assert.equal(unknownRemoval.isError, true);
+    assert.match(
+      unknownRemoval.content[0]?.type === "text" ? unknownRemoval.content[0].text : "",
+      /Unknown catalog title ID/,
+    );
+
     const invalid = await client.callTool(
       { name: "create_watchlist", arguments: { titleIds: ["unknown-title"] } },
       CallToolResultSchema,
@@ -193,7 +235,7 @@ test("MCP initializes, discovers tools, searches, mutates, and returns structure
     );
     assert.deepEqual(
       watchlistOutputSchema.parse(list.structuredContent).watchlist.map((title) => title.id),
-      ["moonlit-meadow", "paper-comet"],
+      ["moonlit-meadow"],
     );
   } finally {
     if (client) {
@@ -229,6 +271,14 @@ test("health reports protocol version and state survives a server restart", asyn
       { name: "create_watchlist", arguments: { titleIds: ["paper-comet"] } },
       CallToolResultSchema,
     );
+    const removed = await client.callTool(
+      { name: "remove_from_watchlist", arguments: { titleIds: ["paper-comet"] } },
+      CallToolResultSchema,
+    );
+    assert.deepEqual(
+      removeWatchlistOutputSchema.parse(removed.structuredContent).removedIds,
+      ["paper-comet"],
+    );
     await closeClientAndServer(client, server);
     client = undefined;
 
@@ -253,7 +303,7 @@ test("health reports protocol version and state survives a server restart", asyn
     );
     assert.deepEqual(
       watchlistOutputSchema.parse(persistedWatchlist.structuredContent).watchlist.map((title) => title.id),
-      ["paper-comet"],
+      [],
     );
   } finally {
     if (client) {

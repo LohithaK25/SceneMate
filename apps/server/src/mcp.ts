@@ -4,6 +4,8 @@ import {
   createWatchlistInputSchema,
   createWatchlistOutputSchema,
   getPreferencesOutputSchema,
+  removeWatchlistInputSchema,
+  removeWatchlistOutputSchema,
   searchCatalog,
   searchCatalogInputSchema,
   searchCatalogOutputSchema,
@@ -162,6 +164,30 @@ export function createMcpServer(household: HouseholdStateStore): McpServer {
       return {
         content: [{ type: "text", text: `${message} Watchlist now has ${watchlist.length} title(s).` }],
         structuredContent: { addedIds, watchlist, message },
+      };
+    },
+  );
+
+  server.registerTool(
+    "remove_from_watchlist",
+    {
+      title: "Remove titles from the watchlist",
+      description:
+        "Remove one or more known catalog titles from the saved household watchlist. Repeated IDs are deduplicated; known titles that are already absent are ignored.",
+      inputSchema: removeWatchlistInputSchema,
+      outputSchema: removeWatchlistOutputSchema,
+    },
+    async (input) => {
+      const { removedIds, state } = await household.removeFromWatchlist(input);
+      const savedIds = new Set(state.watchlistIds);
+      const watchlist = catalogTitles.filter((title) => savedIds.has(title.id)).map(toCatalogResult);
+      const message =
+        removedIds.length === 0
+          ? "None of the selected titles were on the watchlist."
+          : `Removed ${removedIds.length} title${removedIds.length === 1 ? "" : "s"} from the watchlist.`;
+      return {
+        content: [{ type: "text", text: `${message} Watchlist now has ${watchlist.length} title(s).` }],
+        structuredContent: { removedIds, watchlist, message },
       };
     },
   );

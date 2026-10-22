@@ -95,6 +95,35 @@ test("watchlist additions are unique and unknown IDs do not mutate state", async
   });
 });
 
+test("watchlist removals deduplicate IDs, ignore absent known titles, and preserve other state", async () => {
+  await withStore(async (_store, filePath) => {
+    const store = new HouseholdStore(filePath);
+    await store.updatePreferences({ maxAgeRating: "G" });
+    await store.createWatchlist({ titleIds: ["moonlit-meadow", "small-town-orbit"] });
+
+    const removed = await store.removeFromWatchlist({
+      titleIds: ["moonlit-meadow", "moonlit-meadow"],
+    });
+    assert.deepEqual(removed.removedIds, ["moonlit-meadow"]);
+    assert.deepEqual(removed.state.watchlistIds, ["small-town-orbit"]);
+    assert.equal(removed.state.preferences.maxAgeRating, "G");
+
+    const alreadyRemoved = await store.removeFromWatchlist({ titleIds: ["moonlit-meadow"] });
+    assert.deepEqual(alreadyRemoved.removedIds, []);
+    assert.deepEqual(alreadyRemoved.state.watchlistIds, ["small-town-orbit"]);
+
+    await assert.rejects(
+      store.removeFromWatchlist({ titleIds: ["small-town-orbit", "not-a-title"] }),
+      /Unknown catalog title ID/,
+    );
+    assert.deepEqual(await store.getWatchlistIds(), ["small-town-orbit"]);
+
+    const restartedStore = new HouseholdStore(filePath);
+    assert.deepEqual(await restartedStore.getWatchlistIds(), ["small-town-orbit"]);
+    assert.equal((await restartedStore.getPreferences()).maxAgeRating, "G");
+  });
+});
+
 test("malformed saved state fails safely without being overwritten", async () => {
   await withStore(async (store, filePath) => {
     const malformed = "{this is not household JSON";
@@ -135,6 +164,7 @@ test("unavailable storage surfaces an error instead of returning defaults or los
     await mkdir(blockedPath);
     await assert.rejects(store.getPreferences());
     await assert.rejects(store.updatePreferences({ maxAgeRating: "G" }));
+    await assert.rejects(store.removeFromWatchlist({ titleIds: ["paper-comet"] }));
     assert.deepEqual(await readdir(blockedPath), []);
   } finally {
     await rm(directory, { recursive: true, force: true });

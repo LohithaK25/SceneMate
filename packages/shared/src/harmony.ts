@@ -106,7 +106,13 @@ export type HarmonyCandidate = z.infer<typeof harmonyCandidateSchema>;
 export type HarmonyRecommendation = z.infer<typeof recommendViewingOutputSchema>;
 
 export const HARMONY_FORMULA =
-  "Consensus score (0-100) = mean participant genre fit × 30% + weakest participant fit × 35% + participant coverage × 15% + shared-household genre fit × 10% + theme relevance × 5% + target-duration fit × 5%. Participant fit is the percentage of each stated genre list matched. Coverage is the share of profiles with at least one genre match. Theme relevance is the share of theme words found in title, synopsis, or genres. Target-duration fit is max(0, 1 - |runtime - target| / target) × 5; it is zero without a target. Duration, verified age limit, and required accessibility are hard exclusions. This deterministic metadata heuristic is not a prediction of enjoyment.";
+  "Consensus score (0-100) = mean participant genre fit × 30% + weakest participant fit × 35% + participant coverage × 15% + shared-household genre fit × 10% + theme relevance × 5% + target-duration fit × 5%. Participant fit is the percentage of each stated genre list matched. Coverage is the share of profiles with at least one genre match. Theme relevance is the share of non-stopword theme tokens found as complete words in title, synopsis, or genres. Target-duration fit is max(0, 1 - |runtime - target| / target) × 5; it is zero without a target. Duration, verified age limit, and required accessibility are hard exclusions. This deterministic metadata heuristic is not a prediction of enjoyment.";
+
+const themeStopWords = new Set([
+  "a", "an", "and", "are", "as", "at", "be", "been", "but", "by", "for", "from",
+  "in", "into", "is", "it", "its", "of", "on", "or", "that", "the", "their",
+  "this", "to", "was", "were", "with",
+]);
 
 export function recommendViewing(
   input: RecommendViewingInput,
@@ -318,7 +324,8 @@ export function recommendViewing(
 }
 
 function tokenize(value: string): string[] {
-  return value.toLocaleLowerCase("en-US").match(/[\p{L}\p{N}]+/gu) ?? [];
+  return (value.toLocaleLowerCase("en-US").match(/[\p{L}\p{N}]+/gu) ?? [])
+    .filter((token) => !themeStopWords.has(token));
 }
 
 function toHarmonyCatalogTitle(title: CatalogTitle) {

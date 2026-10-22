@@ -7,6 +7,7 @@ import {
   createWatchlistInputSchema,
   defaultHouseholdPreferences,
   householdPreferencesSchema,
+  removeWatchlistInputSchema,
   updatePreferencesInputSchema,
   type HouseholdPreferences,
 } from "@scene-mate/shared";
@@ -48,6 +49,7 @@ export interface HouseholdStateStore {
   getWatchlistIds(): Promise<string[]>;
   updatePreferences(changes: unknown): Promise<HouseholdState>;
   createWatchlist(titleIds: unknown): Promise<{ addedIds: string[]; state: HouseholdState }>;
+  removeFromWatchlist(titleIds: unknown): Promise<{ removedIds: string[]; state: HouseholdState }>;
   close(): void;
 }
 
@@ -112,6 +114,29 @@ export abstract class PersistentHouseholdStore implements HouseholdStateStore {
       };
     });
     return { addedIds, state };
+  }
+
+  async removeFromWatchlist(
+    titleIds: unknown,
+  ): Promise<{ removedIds: string[]; state: HouseholdState }> {
+    const parsedInput = removeWatchlistInputSchema.parse(titleIds);
+    const requestedIds = [...new Set(parsedInput.titleIds)];
+    const validIds = new Set(catalogTitles.map((title) => title.id));
+    const unknownIds = requestedIds.filter((id) => !validIds.has(id));
+    if (unknownIds.length > 0) {
+      throw new Error(`Unknown catalog title ID${unknownIds.length === 1 ? "" : "s"}: ${unknownIds.join(", ")}`);
+    }
+
+    let removedIds: string[] = [];
+    const state = await this.update((currentState) => {
+      const requested = new Set(requestedIds);
+      removedIds = currentState.watchlistIds.filter((id) => requested.has(id));
+      return {
+        ...currentState,
+        watchlistIds: currentState.watchlistIds.filter((id) => !requested.has(id)),
+      };
+    });
+    return { removedIds, state };
   }
 
   private update(change: (state: HouseholdState) => HouseholdState): Promise<HouseholdState> {

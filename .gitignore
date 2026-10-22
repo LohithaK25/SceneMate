@@ -1,6 +1,20 @@
 node_modules/
 **/dist/
 coverage/
-apps/server/data/household.json
+/apps/server/data/household.json
+/apps/server/apps/server/data/household.json
 playwright-report/
 test-results/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Local credentials and keys
+*.pem
+*.key
+
+# Local runtime data
+data/
+**/data/household.json

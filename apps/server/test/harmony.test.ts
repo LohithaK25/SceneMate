@@ -80,6 +80,34 @@ test("a theme is a soft signal and does not exclude otherwise eligible titles", 
   );
 });
 
+test("theme matching ignores common stopwords and does not match substrings", () => {
+  const onlyStopwords = recommendViewing(
+    { availableMinutes: 45, theme: "the and a" },
+    household,
+  );
+  assert.ok(onlyStopwords.recommendations.every(
+    (candidate) => candidate.breakdown.themeRelevance === 0,
+  ));
+
+  const partialWord = recommendViewing(
+    { availableMinutes: 45, theme: "light" },
+    household,
+  );
+  assert.ok(partialWord.recommendations.every(
+    (candidate) => candidate.breakdown.themeRelevance === 0,
+  ));
+
+  const completeWord = recommendViewing(
+    { availableMinutes: 45, theme: "lighthearted" },
+    household,
+  );
+  assert.equal(
+    completeWord.recommendations.find(({ title }) => title.id === "small-town-orbit")
+      ?.breakdown.themeRelevance,
+    5,
+  );
+});
+
 test("runtime fit rewards closeness to a target, not longer titles", () => {
   const noProfiles = {
     ...household,

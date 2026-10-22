@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
   ageRatings,
@@ -9,6 +7,7 @@ import {
   defaultHouseholdPreferences,
   genres,
   getPreferencesOutputSchema,
+  removeWatchlistOutputSchema,
   searchCatalogInputSchema,
   searchCatalogOutputSchema,
   updatePreferencesInputSchema,
@@ -43,19 +42,29 @@ interface PendingPreferences {
   changes: Partial<HouseholdPreferences>;
 }
 
+interface SuccessNotice {
+  scope: "watchlist" | "preferences";
+  message: string;
+}
+
 const availabilityFilters = ["any", "available", "unavailable"] as const;
 type AvailabilityFilter = (typeof availabilityFilters)[number];
+type ConnectionStatus = "connecting" | "connected" | "disconnected";
 
 function formatError(error: unknown): string {
-  return error instanceof Error ? error.message : "The MCP request could not be completed.";
+  const message = error instanceof Error ? error.message : "The MCP request could not be completed.";
+  if (/failed to fetch|fetch failed|networkerror|network request failed|load failed|err_connection/i.test(message)) {
+    return "Cannot reach the SceneMate MCP server. Check that `npm run dev` is still running, then reload to reconnect.";
+  }
+  return message;
 }
 
 function App() {
   const clientRef = useRef<Client | null>(null);
   const activitySequence = useRef(0);
-  const [connected, setConnected] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>("connecting");
+  const connected = connectionStatus === "connected";
   const [ready, setReady] = useState(false);
-  const [tools, setTools] = useState<string[]>([]);
   const [preferences, setPreferences] = useState<HouseholdPreferences>(initialPreferences);
   const [preferenceDraft, setPreferenceDraft] = useState<HouseholdPreferences>(initialPreferences);
   const [watchlist, setWatchlist] = useState<CatalogTitle[]>([]);
@@ -75,6 +84,7 @@ function App() {
     Array<{ title: CatalogTitle; reasons: string[] }>
   >([]);
   const [harmonySearched, setHarmonySearched] = useState(false);
+  const [harmonyRequestFailed, setHarmonyRequestFailed] = useState(false);
   const [comparisonIds, setComparisonIds] = useState<string[]>([]);
   const [captionsFilter, setCaptionsFilter] = useState<AvailabilityFilter>("available");
   const [audioDescriptionFilter, setAudioDescriptionFilter] = useState<AvailabilityFilter>("any");
@@ -86,7 +96,7 @@ function App() {
   const [pendingPreferences, setPendingPreferences] = useState<PendingPreferences | null>(null);
   const [activity, setActivity] = useState<ToolActivity[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<SuccessNotice | null>(null);
   const [busyTool, setBusyTool] = useState<string | null>(null);
 
   async function invokeTool(
@@ -98,8 +108,10 @@ function App() {
       throw new Error("The MCP client is not connected yet.");
     }
     const id = ++activitySequence.current;
-    setActivity((previous) => [{ id, name, arguments: args, status: "running" }, ...previous]);
+    const runningEntry: ToolActivity = { id, name, arguments: args, status: "running" };
+    setActivity((previous) => [runningEntry, ...previous].slice(0, 30));
     try {
+      const { CallToolResultSchema } = await import("@modelcontextprotocol/sdk/types.js");
       const response = await client.callTool(
         { name, arguments: args },
         CallToolResultSchema,
@@ -135,17 +147,47 @@ function App() {
 
   useEffect(() => {
     let active = true;
-    const transport = new StreamableHTTPClientTransport(mcpEndpoint);
-    const client = new Client({ name: "scene-mate-web", version: "0.2.0" });
-    clientRef.current = client;
-
+    let localClient: Client | null = null;
     async function connect(): Promise<void> {
-      try {
-        await client.connect(transport);
-        const { tools: availableTools } = await client.listTools();
+      const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
+        import("@modelcontextprotocol/sdk/client/index.js"),
+        import("@modelcontextprotocol/sdk/client/streamableHttp.js"),
+      ]);
+      if (!active) return;
+      localClient = new Client({ name: "scene-mate-web", version: "0.2.0" });
+      const transport = new StreamableHTTPClientTransport(mcpEndpoint);
+      transport.onerror = (caught) => {
         if (!active) return;
-        setTools(availableTools.map((tool) => tool.name));
-        setConnected(true);
+        setConnectionStatus("disconnected");
+        setReady(false);
+        setError(formatError(caught));
+      };
+      transport.onclose = () => {
+        if (!active) return;
+        setConnectionStatus("disconnected");
+        setReady(false);
+        setError("The MCP session closed. Reload to establish a new connection.");
+      };
+      clientRef.current = localClient;
+      try {
+        await localClient.connect(transport);
+        const { tools: availableTools } = await localClient.listTools();
+        if (!active) return;
+        const toolNames = new Set(availableTools.map((tool) => tool.name));
+        const requiredTools = [
+          "create_watchlist",
+          "get_household_preferences",
+          "get_watchlist",
+          "recommend_viewing",
+          "remove_from_watchlist",
+          "search_catalog",
+          "update_preferences",
+        ];
+        const missingTools = requiredTools.filter((name) => !toolNames.has(name));
+        if (missingTools.length > 0) {
+          throw new Error(`MCP server is missing required tools: ${missingTools.join(", ")}.`);
+        }
+        setConnectionStatus("connected");
         const preferenceResult = await invokeTool("get_household_preferences", {});
         const savedPreferences = getPreferencesOutputSchema.parse(
           preferenceResult.structuredContent,
@@ -165,15 +207,25 @@ function App() {
           setReady(true);
         }
       } catch (caught) {
-        if (active) setError(formatError(caught));
+        if (active) {
+          setConnectionStatus("disconnected");
+          setReady(false);
+          setError(formatError(caught));
+        }
       }
     }
 
-    void connect();
+    void connect().catch((caught: unknown) => {
+      if (active) {
+        setConnectionStatus("disconnected");
+        setReady(false);
+        setError(formatError(caught));
+      }
+    });
     return () => {
       active = false;
-      if (clientRef.current === client) clientRef.current = null;
-      void client.close();
+      if (clientRef.current === localClient) clientRef.current = null;
+      if (localClient) void localClient.close();
     };
   }, []);
 
@@ -213,6 +265,7 @@ function App() {
     event.preventDefault();
     setError(null);
     setNotice(null);
+    setHarmonyRequestFailed(false);
     setBusyTool("recommend_viewing");
     setHarmonySearched(true);
     setComparisonIds([]);
@@ -232,11 +285,13 @@ function App() {
       setHarmonyExplanation(recommendation.explanation);
       setHarmonyFormula(recommendation.formula);
       setHarmonyExclusions(recommendation.exclusions);
+      setHarmonyRequestFailed(false);
     } catch (caught) {
       setHarmonyResults([]);
       setHarmonyExplanation("");
       setHarmonyFormula("");
       setHarmonyExclusions([]);
+      setHarmonyRequestFailed(true);
       setError(formatError(caught));
     } finally {
       setBusyTool(null);
@@ -286,9 +341,27 @@ function App() {
       });
       const saved = createWatchlistOutputSchema.parse(response.structuredContent);
       setWatchlist(saved.watchlist);
-      setNotice(saved.message);
+      setNotice({ scope: "watchlist", message: saved.message });
       setPendingWatchlist(null);
       setSelectedIds([]);
+    } catch (caught) {
+      setError(formatError(caught));
+    } finally {
+      setBusyTool(null);
+    }
+  }
+
+  async function removeWatchlistTitle(title: CatalogTitle): Promise<void> {
+    setBusyTool("remove_from_watchlist");
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await invokeTool("remove_from_watchlist", {
+        titleIds: [title.id],
+      });
+      const saved = removeWatchlistOutputSchema.parse(response.structuredContent);
+      setWatchlist(saved.watchlist);
+      setNotice({ scope: "watchlist", message: saved.message });
     } catch (caught) {
       setError(formatError(caught));
     } finally {
@@ -350,7 +423,7 @@ function App() {
       setCaptionsFilter(saved.preferences.captionsRequired ? "available" : "any");
       setAudioDescriptionFilter(saved.preferences.audioDescriptionRequired ? "available" : "any");
       setPendingPreferences(null);
-      setNotice(saved.message);
+      setNotice({ scope: "preferences", message: saved.message });
     } catch (caught) {
       setError(formatError(caught));
     } finally {
@@ -367,9 +440,27 @@ function App() {
         </a>
         <div className={`connection ${connected ? "is-connected" : ""}`} role="status">
           <span className="connection-dot" />
-          {connected ? "MCP connected" : "Connecting to MCP"}
+          {connectionStatus === "connected"
+            ? "MCP connected"
+            : connectionStatus === "disconnected"
+              ? "MCP disconnected"
+              : "Connecting to MCP"}
         </div>
       </header>
+      {error && (
+        <div className="error-message connection-error" role="alert">
+          <span>{error}</span>
+          {connectionStatus === "disconnected" && (
+            <button
+              className="retry-button"
+              type="button"
+              onClick={() => window.location.reload()}
+            >
+              Reload to reconnect
+            </button>
+          )}
+        </div>
+      )}
 
       <section className="hero">
         <p className="eyebrow">Your next watch, together</p>
@@ -384,21 +475,28 @@ function App() {
         <div className="section-heading">
           <div>
             <p className="eyebrow">The SceneMate Harmony Engine</p>
-            <h2 id="harmony-heading">A group pick, with the reasoning out in the open</h2>
+            <h2 id="harmony-heading">Find your group’s pick</h2>
           </div>
-          <span className="tool-pill">
-            <span className="tool-indicator" />
-            {tools.includes("recommend_viewing") ? "recommend_viewing ready" : "Loading MCP tool"}
-          </span>
         </div>
         <p className="harmony-intro">
-          Duration, verified age suitability, and required accessibility screen titles out first.
-          Eligible picks balance the stated preferences of the demo group—not guesses about how
-          anyone feels.
+          Time, the household age limit, and required accessibility are firm requirements. The
+          optional theme is a soft preference; results use only stated profile genres and fictional
+          catalog metadata.
         </p>
+        <ul className="group-profiles" aria-label="Group preference profiles">
+          {preferences.participantProfiles.length === 0
+            ? <li>No participant profiles saved</li>
+            : preferences.participantProfiles.map((profile) => (
+              <li key={profile.id}>
+                <strong>{profile.name}</strong>
+                {profile.source === "demo" && <span className="demo-label">Demo</span>}
+                <span>{profile.preferredGenres.join(" · ") || "No preferred genres"}</span>
+              </li>
+            ))}
+        </ul>
         <form className="harmony-form" onSubmit={handleHarmony}>
           <label>
-            <span>Your request or theme</span>
+            <span>Optional theme <em>soft preference</em></span>
             <input
               aria-label="Your request or theme"
               value={harmonyQuery}
@@ -408,15 +506,20 @@ function App() {
             />
           </label>
           <label>
-            <span>Ideal runtime (optional)</span>
+            <span>Ideal runtime <em>optional</em></span>
             <input
               aria-label="Target duration (minutes)"
               type="number"
               min="1"
-              max={harmonyMinutes || 600}
+              max="600"
+              step="1"
+              aria-describedby="target-runtime-help"
               value={harmonyTargetMinutes}
               onChange={(event) => setHarmonyTargetMinutes(event.target.value)}
             />
+            <small className="field-hint" id="target-runtime-help">
+              Must not exceed available time.
+            </small>
           </label>
           <label>
             <span>Available time (minutes)</span>
@@ -424,6 +527,7 @@ function App() {
               type="number"
               min="1"
               max="600"
+              step="1"
               required
               value={harmonyMinutes}
               onChange={(event) => setHarmonyMinutes(event.target.value)}
@@ -463,19 +567,28 @@ function App() {
             {busyTool !== "recommend_viewing" && <span aria-hidden="true">↗</span>}
           </button>
         </form>
-        <p className="formula-note">
-          <strong>Consensus score:</strong> participant average (30) + weakest participant (35) +
-          participant coverage (15) + shared household fit (10) + theme relevance (5) + target
-          duration fit (5). Themes are soft. No target runtime means no runtime points. Hard
-          requirements are never scored around.
-        </p>
+        <details className="formula-details">
+          <summary>How Harmony scores the group</summary>
+          <p className="formula-note">
+            <strong>Consensus score:</strong> participant average (30) + weakest participant (35) +
+            participant coverage (15) + shared household fit (10) + theme relevance (5) + target
+            duration fit (5). Hard requirements are screened before ranking and cannot be scored
+            around. The result is a deterministic metadata heuristic, not a prediction of enjoyment.
+          </p>
+        </details>
 
         {harmonySearched && (
           <div className="harmony-results" aria-live="polite">
             <div className="results-heading">
               <div>
                 <p className="eyebrow">Ranked by transparent fit</p>
-                <h3>{busyTool === "recommend_viewing" ? "Ranking eligible titles…" : `${harmonyResults.length} eligible recommendations`}</h3>
+                <h3>
+                  {busyTool === "recommend_viewing"
+                    ? "Ranking eligible titles…"
+                    : harmonyRequestFailed
+                      ? "Recommendation request failed"
+                      : `${harmonyResults.length} eligible recommendations`}
+                </h3>
               </div>
             </div>
             {harmonyExplanation && (
@@ -506,9 +619,12 @@ function App() {
                 ))}
               </ol>
             )}
-            {harmonyResults.length === 0 && !busyTool && harmonyExclusions.length === 0 && (
+            {harmonyResults.length === 0 &&
+              !busyTool &&
+              !harmonyRequestFailed &&
+              harmonyExclusions.length === 0 && (
               <p className="empty-state">No title matches. Try a broader theme or more available time.</p>
-            )}
+              )}
             {harmonyExclusions.length > 0 && (
               <details className="exclusions-details">
                 <summary>{harmonyExclusions.length} title{harmonyExclusions.length === 1 ? " was" : "s were"} excluded by hard constraints</summary>
@@ -531,16 +647,20 @@ function App() {
         )}
       </section>
 
+      <details className="secondary-disclosure catalog-disclosure">
+        <summary>
+          <span>
+            <strong>Explore the fictional catalog</strong>
+            <small>Search ten simulated titles</small>
+          </span>
+          <span className="disclosure-action">Open catalog search</span>
+        </summary>
       <section className="discovery-card" aria-labelledby="search-heading">
         <div className="section-heading">
           <div>
-            <p className="eyebrow">A pick for everyone</p>
-            <h2 id="search-heading">Set your movie-night filters</h2>
+            <p className="eyebrow">Secondary tool</p>
+            <h2 id="search-heading">Search by catalog details</h2>
           </div>
-          <span className="tool-pill">
-            <span className="tool-indicator" />
-            {tools.includes("search_catalog") ? "search_catalog ready" : "Loading MCP tools"}
-          </span>
         </div>
 
         <form className="search-form workflow-search" onSubmit={handleSearch}>
@@ -617,17 +737,23 @@ function App() {
             {busyTool !== "search_catalog" && <span aria-hidden="true">↗</span>}
           </button>
         </form>
-        {error && <p className="error-message" role="alert">{error}</p>}
-        {notice && <p className="success-message" role="status">{notice}</p>}
       </section>
+      </details>
 
+      <details className="secondary-disclosure preferences-disclosure">
+        <summary>
+          <span>
+            <strong>Edit household preferences</strong>
+            <small>Profiles, shared genres, age and accessibility defaults</small>
+          </span>
+          <span className="disclosure-action">Open preferences</span>
+        </summary>
       <section className="preferences-section" aria-labelledby="preferences-heading">
         <div className="section-heading">
           <div>
-            <p className="eyebrow">Saved for your household</p>
+            <p className="eyebrow">Editable household settings</p>
             <h2 id="preferences-heading">Viewing preferences</h2>
           </div>
-          <span className="tool-pill">get_household_preferences</span>
         </div>
         <form className="preferences-form" onSubmit={reviewPreferences}>
           <label>
@@ -786,7 +912,11 @@ function App() {
             </div>
           </section>
         )}
+        {notice?.scope === "preferences" && (
+          <p className="success-message" role="status">{notice.message}</p>
+        )}
       </section>
+      </details>
 
       {searchPerformed && (
         <section className="results-section" aria-live="polite" aria-labelledby="results-heading">
@@ -856,23 +986,24 @@ function App() {
               )}
             </>
           )}
-          {pendingWatchlist && (
-            <section className="confirmation-panel" aria-labelledby="watchlist-confirm-title">
-              <p className="eyebrow">Review before adding</p>
-              <h3 id="watchlist-confirm-title">Add these titles to your household watchlist?</h3>
-              <ul className="review-titles">
-                {pendingWatchlist.titles.map((title) => (
-                  <li key={title.id}>{title.title} <span>{title.durationMinutes} min · {ageRatingLabel(title.ageRating)}</span></li>
-                ))}
-              </ul>
-              <div className="confirmation-actions">
-                <button className="secondary-button" type="button" onClick={() => setPendingWatchlist(null)}>Cancel</button>
-                <button type="button" disabled={busyTool !== null} onClick={() => void confirmWatchlist()}>
-                  {busyTool === "create_watchlist" ? "Adding…" : "Confirm and add"}
-                </button>
-              </div>
-            </section>
-          )}
+        </section>
+      )}
+
+      {pendingWatchlist && (
+        <section className="confirmation-panel" aria-labelledby="watchlist-confirm-title">
+          <p className="eyebrow">Review before adding</p>
+          <h3 id="watchlist-confirm-title">Add these titles to your household watchlist?</h3>
+          <ul className="review-titles">
+            {pendingWatchlist.titles.map((title) => (
+              <li key={title.id}>{title.title} <span>{title.durationMinutes} min · {ageRatingLabel(title.ageRating)}</span></li>
+            ))}
+          </ul>
+          <div className="confirmation-actions">
+            <button className="secondary-button" type="button" onClick={() => setPendingWatchlist(null)}>Cancel</button>
+            <button type="button" disabled={busyTool !== null} onClick={() => void confirmWatchlist()}>
+              {busyTool === "create_watchlist" ? "Adding…" : "Confirm and add"}
+            </button>
+          </div>
         </section>
       )}
 
@@ -882,25 +1013,45 @@ function App() {
             <p className="eyebrow">Saved across sessions</p>
             <h2 id="watchlist-heading">Your household watchlist</h2>
           </div>
-          <span className="tool-pill">get_watchlist</span>
         </div>
+        {notice?.scope === "watchlist" && (
+          <p className="success-message" role="status">{notice.message}</p>
+        )}
         {watchlist.length === 0
           ? <p className="empty-state">Your watchlist is ready when you are. Add a title from your search results.</p>
           : <ul className="saved-list">{watchlist.map((title) => (
             <li key={title.id}>
-              <span>{title.title}</span>
-              <span>{title.durationMinutes} min · {ageRatingLabel(title.ageRating)} · {title.genres.join(", ")}</span>
+              <div className="saved-title-details">
+                <span>{title.title}</span>
+                <span>{title.durationMinutes} min · {ageRatingLabel(title.ageRating)} · {title.genres.join(", ")}</span>
+              </div>
+              <button
+                className="remove-watchlist-button"
+                type="button"
+                disabled={busyTool !== null}
+                aria-label={`Remove ${title.title} from watchlist`}
+                onClick={() => void removeWatchlistTitle(title)}
+              >
+                {busyTool === "remove_from_watchlist" ? "Removing…" : "Remove"}
+              </button>
             </li>
           ))}</ul>}
       </section>
 
+      <details className="secondary-disclosure activity-disclosure">
+        <summary>
+          <span>
+            <strong>MCP activity</strong>
+            <small>Actual Streamable HTTP calls and results · {activity.length} recent</small>
+          </span>
+          <span className="disclosure-action">Open protocol details</span>
+        </summary>
       <section className="activity-section" aria-labelledby="activity-heading">
         <div className="section-heading">
           <div>
             <p className="eyebrow">Real protocol calls</p>
-            <h2 id="activity-heading">MCP activity</h2>
+            <h2 id="activity-heading">Recent tool activity</h2>
           </div>
-          <span className="tool-pill">Streamable HTTP</span>
         </div>
         {activity.length === 0
           ? <p className="empty-state">Waiting for MCP tool activity.</p>
@@ -918,6 +1069,7 @@ function App() {
             </details>
           ))}</div>}
       </section>
+      </details>
 
       <footer className="footer">
         <span>Made for the moments you watch together.</span>
@@ -979,11 +1131,12 @@ function HarmonyCard({
 }) {
   const { title, score, breakdown } = candidate;
   return (
-    <li className="harmony-card">
+    <li className={`harmony-card${rank === 1 ? " is-top-pick" : ""}`}>
       <div className="harmony-rank">{String(rank).padStart(2, "0")}</div>
       <div className="harmony-card-main">
         <div className="harmony-card-heading">
           <div>
+            <p className="eyebrow">{rank === 1 ? "Best group fit" : `Alternative ${rank}`}</p>
             <p className="eyebrow">{title.genres.join(" · ")} · {title.durationMinutes} MIN · {ageRatingLabel(title.ageRating)}</p>
             <h4>{title.title}</h4>
           </div>
@@ -993,24 +1146,21 @@ function HarmonyCard({
           </div>
         </div>
         <p className="harmony-synopsis">{title.synopsis}</p>
-        <p className="harmony-reason-label">Why this fits</p>
         <div className="constraint-chips">
           <span>✓ ≤ {title.durationMinutes} min</span>
           <span>{title.ageRating ? `✓ Verified age ${title.ageRating}` : "Age suitability not verified"}</span>
           <span>{accessibilityLabel(title.captionsAvailable, "Captions")}</span>
           <span>{accessibilityLabel(title.audioDescriptionAvailable, "Audio description")}</span>
         </div>
-        <div className="score-breakdown" aria-label="Consensus score breakdown">
-          <ScoreLine label="Participant average" value={breakdown.participantAggregate} max={30} />
-          <ScoreLine label="Weakest participant" value={breakdown.weakestParticipant} max={35} />
-          <ScoreLine label="Participant coverage" value={breakdown.participantCoverage} max={15} />
-          <ScoreLine label="Shared household fit" value={breakdown.sharedPreferenceFit} max={10} />
-          <ScoreLine label="Theme relevance" value={breakdown.themeRelevance} max={5} />
-          <ScoreLine label="Target runtime" value={breakdown.targetTimeFit} max={5} />
-        </div>
         {candidate.participantFits.length > 0 && (
-          <details className="participant-fits">
-            <summary>Preference fit by stated profile ({candidate.participantsCovered}/{candidate.participantCount} have a genre match)</summary>
+          <p className="compromise-summary">
+            Stated genre fit: {candidate.participantsCovered}/{candidate.participantCount} profiles
+            match · weakest profile {Math.min(...candidate.participantFits.map((fit) => fit.fit))}%.
+          </p>
+        )}
+        <details className="fit-details">
+          <summary>Why this fits · profile details and trade-offs</summary>
+          {candidate.participantFits.length > 0 && (
             <ul>
               {candidate.participantFits.map((fit) => (
                 <li key={fit.participantId}>
@@ -1020,17 +1170,28 @@ function HarmonyCard({
                 </li>
               ))}
             </ul>
-          </details>
-        )}
-        <ul className="harmony-reasons">
-          {candidate.reasons.map((reason) => <li key={reason}>{reason}</li>)}
-        </ul>
-        {candidate.tradeoffs.length > 0 && (
-          <p className="tradeoff-note"><strong>Trade-offs:</strong> {candidate.tradeoffs.join("; ")}</p>
-        )}
-        {candidate.alternativeFor.length > 0 && (
-          <p className="tradeoff-note"><strong>May prefer another genre match:</strong> {candidate.alternativeFor.join(", ")} (based only on stated profile genres).</p>
-        )}
+          )}
+          <ul className="harmony-reasons">
+            {candidate.reasons.map((reason) => <li key={reason}>{reason}</li>)}
+          </ul>
+          {candidate.tradeoffs.length > 0 && (
+            <p className="tradeoff-note"><strong>Trade-offs:</strong> {candidate.tradeoffs.join("; ")}</p>
+          )}
+          {candidate.alternativeFor.length > 0 && (
+            <p className="tradeoff-note"><strong>May prefer another genre match:</strong> {candidate.alternativeFor.join(", ")} (based only on stated profile genres).</p>
+          )}
+        </details>
+        <details className="score-breakdown-details">
+          <summary>Score breakdown · {score}/100</summary>
+          <div className="score-breakdown" aria-label="Consensus score breakdown">
+            <ScoreLine label="Participant average" value={breakdown.participantAggregate} max={30} />
+            <ScoreLine label="Weakest participant" value={breakdown.weakestParticipant} max={35} />
+            <ScoreLine label="Participant coverage" value={breakdown.participantCoverage} max={15} />
+            <ScoreLine label="Shared household fit" value={breakdown.sharedPreferenceFit} max={10} />
+            <ScoreLine label="Theme relevance" value={breakdown.themeRelevance} max={5} />
+            <ScoreLine label="Target runtime" value={breakdown.targetTimeFit} max={5} />
+          </div>
+        </details>
         <div className="harmony-actions">
           <label className="select-title">
             <input type="checkbox" checked={selectedForComparison} onChange={onCompare} disabled={busy} />
